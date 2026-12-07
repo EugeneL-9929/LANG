@@ -1,3 +1,7 @@
+-- how to run the program
+-- sqlite3 -csv Japanese.db < Search.sql > Search.csv
+-- .read Search.sql
+
 .header on
 SELECT G.CHN AS GRAMMAR, F.ITEM AS FORMATION, P.ITEM AS PATTERN
 FROM GRAMMAR AS G
@@ -7,3 +11,4 @@ JOIN PATTERN AS P ON F.PATTERN_ID = P.ID
 WHERE G.LEVEL = 1
 ORDER BY G.ID, F.ID
 LIMIT 10;
+
