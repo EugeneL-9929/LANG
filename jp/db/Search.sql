@@ -1,6 +1,6 @@
 -- how to run the program
--- sqlite3 -csv Japanese.db < Search.sql > Search.csv
--- .read Search.sql
+-- From the jp directory: sqlite3 -csv db/Japanese.db < db/Search.sql > Search.csv
+-- In sqlite3 opened from jp: .read db/Search.sql
 
 .header on
 SELECT G.CHN AS GRAMMAR, F.ITEM AS FORMATION, P.ITEM AS PATTERN

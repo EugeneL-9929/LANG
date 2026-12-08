@@ -7,11 +7,10 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parent
-DB = ROOT.parent / "Japanese.db"
-MIRROR = ROOT / "Japanese.db"
-BACKUP = ROOT.parent / "Japanese.db.before_formation.db"
-TEMP = ROOT.parent / "Japanese.db.migrate.tmp"
-MIRROR_TEMP = ROOT / "Japanese.db.migrate.tmp"
+DB_DIR = ROOT.parent / "db"
+DB = DB_DIR / "Japanese.db"
+BACKUP = DB_DIR / "Japanese.db.before_formation.db"
+TEMP = DB_DIR / "Japanese.db.migrate.tmp"
 
 
 def tables(connection):
@@ -19,7 +18,7 @@ def tables(connection):
 
 
 def migrate():
-    if TEMP.exists() or MIRROR_TEMP.exists():
+    if TEMP.exists():
         raise SystemExit("Temporary migration database already exists")
     old = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
     if "PATTERN_FORMATION" not in tables(old):
@@ -28,7 +27,7 @@ def migrate():
     new = sqlite3.connect(TEMP)
     new.execute("PRAGMA foreign_keys = ON")
     try:
-        new.executescript((ROOT / "Japanese.sql").read_text(encoding="utf-8"))
+        new.executescript((DB_DIR / "Japanese.sql").read_text(encoding="utf-8"))
         with new:
             for table, columns in (
                 ("WORD", "ID, LEVEL, ITEM, HIRAGANA, CHN"),
@@ -94,15 +93,12 @@ def migrate():
         old.close()
         new.close()
         shutil.copy2(DB, BACKUP)
-        shutil.copyfile(TEMP, MIRROR_TEMP)
-        os.replace(MIRROR_TEMP, MIRROR)
         os.replace(TEMP, DB)
-        print(f"Migrated {DB} and {MIRROR}; backup: {BACKUP}")
+        print(f"Migrated {DB}; backup: {BACKUP}")
     except Exception:
         old.close()
         new.close()
         TEMP.unlink(missing_ok=True)
-        MIRROR_TEMP.unlink(missing_ok=True)
         raise
 
 

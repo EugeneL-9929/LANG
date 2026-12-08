@@ -228,3 +228,6 @@ __marimo__/
 
 # 手工快照备份（git 自身即版本历史）
 backups/
+
+# Local API credentials
+/APIKEY.txt

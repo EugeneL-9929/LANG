@@ -1,0 +1,7 @@
+# Copy these settings into APIKEY.txt in the LANG directory.
+# Keep APIKEY.txt private. sentencejp reads it when an AI request is needed.
+DEFAULT_PROVIDER=deepseek
+OPENAI_API_KEY=
+OPENAI_MODEL=gpt-4o-mini
+DEEPSEEK_API_KEY=
+DEEPSEEK_MODEL=deepseek-chat

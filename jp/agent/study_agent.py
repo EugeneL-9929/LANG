@@ -8,10 +8,11 @@ import sys
 from pathlib import Path
 
 
-ROOT = Path(__file__).resolve().parent
-JAPANESE_DB = ROOT / "Japanese.db"
-STUDY_DB = ROOT / "Study.db"
-STUDY_SCHEMA = ROOT / "Study.sql"
+ROOT = Path(__file__).resolve().parent.parent
+DB_DIR = ROOT / "db"
+JAPANESE_DB = DB_DIR / "Japanese.db"
+STUDY_DB = DB_DIR / "Study.db"
+STUDY_SCHEMA = DB_DIR / "Study.sql"
 
 
 def level_number(value):
@@ -25,19 +26,44 @@ def open_databases(study_path=STUDY_DB, japanese_path=JAPANESE_DB):
     if not japanese_path.is_file():
         raise FileNotFoundError(f"Japanese database not found: {japanese_path}")
     japanese = sqlite3.connect(f"file:{japanese_path}?mode=ro", uri=True)
-    study = sqlite3.connect(study_path)
-    study.execute("PRAGMA foreign_keys = ON")
-    study.executescript(STUDY_SCHEMA.read_text(encoding="utf-8"))
-    with study:
-        study.executemany(
-            "INSERT OR IGNORE INTO STUDY_WORD (WORD_ID) VALUES (?)",
-            japanese.execute("SELECT ID FROM WORD"),
-        )
-        study.executemany(
-            "INSERT OR IGNORE INTO STUDY_GRAMMAR (GRAMMAR_ID) VALUES (?)",
-            japanese.execute("SELECT ID FROM GRAMMAR"),
-        )
-    return japanese, study
+    study = None
+    try:
+        study = sqlite3.connect(study_path)
+        study.execute("PRAGMA foreign_keys = ON")
+        study.executescript(STUDY_SCHEMA.read_text(encoding="utf-8"))
+        for table, reference in (("STUDY_WORD", "WORD_REF"), ("STUDY_GRAMMAR", "GRAMMAR_REF")):
+            targets = {row[2] for row in study.execute(f"PRAGMA foreign_key_list({table})")}
+            if reference not in targets:
+                raise ValueError(f"{table} needs migration; run python3 notes/update_study_db.py")
+        word_ids = {row[0] for row in japanese.execute("SELECT ID FROM WORD")}
+        grammar_ids = {row[0] for row in japanese.execute("SELECT ID FROM GRAMMAR")}
+        with study:
+            study.executemany(
+                "INSERT OR IGNORE INTO WORD_REF (ID) VALUES (?)",
+                ((item_id,) for item_id in word_ids),
+            )
+            study.executemany(
+                "INSERT OR IGNORE INTO GRAMMAR_REF (ID) VALUES (?)",
+                ((item_id,) for item_id in grammar_ids),
+            )
+            stale_words = {row[0] for row in study.execute("SELECT ID FROM WORD_REF")} - word_ids
+            stale_grammar = {row[0] for row in study.execute("SELECT ID FROM GRAMMAR_REF")} - grammar_ids
+            if stale_words or stale_grammar:
+                raise ValueError("Study.db has IDs missing from Japanese.db; check the databases")
+            study.executemany(
+                "INSERT OR IGNORE INTO STUDY_WORD (WORD_ID) VALUES (?)",
+                ((item_id,) for item_id in word_ids),
+            )
+            study.executemany(
+                "INSERT OR IGNORE INTO STUDY_GRAMMAR (GRAMMAR_ID) VALUES (?)",
+                ((item_id,) for item_id in grammar_ids),
+            )
+        return japanese, study
+    except Exception:
+        if study is not None:
+            study.close()
+        japanese.close()
+        raise
 
 
 def study_table(kind):
@@ -94,9 +120,13 @@ def word_details(item_id, japanese, study):
         "SELECT t.ITEM FROM WORD_TONE wt JOIN TONE t ON t.ID = wt.TONE_ID "
         "WHERE wt.WORD_ID = ? ORDER BY t.ITEM", (item_id,)
     )]
-    examples = [row[0] for row in study.execute(
-        "SELECT ITEM FROM EXAMPLE_WORD WHERE WORD_ID = ? ORDER BY ID", (item_id,)
-    )]
+    examples = list(study.execute(
+        "SELECT ITEM, CHN FROM EXAMPLE_WORD WHERE WORD_ID = ? ORDER BY ID", (item_id,)
+    ))
+    example_lines = "\n".join(
+        f"    {number}. {ja}\n       中文: {zh or '—'}"
+        for number, (ja, zh) in enumerate(examples, 1)
+    ) or "    —"
     return (
         f"WORD #{word[0]} · N{word[1]}\n"
         f"  Word: {word[2]}\n"
@@ -104,7 +134,7 @@ def word_details(item_id, japanese, study):
         f"  Meaning: {word[4] or '—'}\n"
         f"  Type: {', '.join(types) or '—'}\n"
         f"  Tone: {', '.join(tones) or '—'}\n"
-        f"  Examples: {' | '.join(examples) or '—'}"
+        f"  Examples:\n{example_lines}"
     )
 
 
@@ -118,16 +148,21 @@ def grammar_details(item_id, japanese, study):
         "JOIN FORMATION f ON f.ID = gf.FORMATION_ID "
         "WHERE gf.GRAMMAR_ID = ? ORDER BY f.ID", (item_id,)
     )]
-    examples = [row[0] for row in study.execute(
-        "SELECT ITEM FROM EXAMPLE_GRAMMAR WHERE GRAMMAR_ID = ? ORDER BY ID", (item_id,)
-    )]
+    examples = list(study.execute(
+        "SELECT ITEM, CHN FROM EXAMPLE_GRAMMAR "
+        "WHERE GRAMMAR_ID = ? ORDER BY ID", (item_id,)
+    ))
+    example_lines = "\n".join(
+        f"    {number}. {ja}\n       中文: {zh or '—'}"
+        for number, (ja, zh) in enumerate(examples, 1)
+    ) or "    —"
     formation_lines = "\n".join(f"    {number}. {item}" for number, item in enumerate(formations, 1)) or "    —"
     return (
         f"GRAMMAR #{grammar[0]} · N{grammar[1]}\n"
         f"  Pattern: {grammar[3]}\n"
         f"  Meaning: {grammar[2]}\n"
         f"  Formation:\n{formation_lines}\n"
-        f"  Examples: {' | '.join(examples) or '—'}"
+        f"  Examples:\n{example_lines}"
     )
 
 
@@ -209,7 +244,7 @@ def main(kind, argv=None):
         finally:
             study.close()
             japanese.close()
-    except (OSError, sqlite3.Error) as error:
+    except (OSError, sqlite3.Error, ValueError) as error:
         print(f"{kind}jp: {error}", file=sys.stderr)
         return 1
 

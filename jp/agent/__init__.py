@@ -1,0 +1,1 @@
+"""Japanese study command implementations."""

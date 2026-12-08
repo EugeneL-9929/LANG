@@ -3,16 +3,15 @@
 import csv
 import os
 import re
-import shutil
 import sqlite3
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parent
-DB = ROOT.parent / "Japanese.db"
-TEMP_DB = ROOT.parent / "Japanese.db.tmp"
-MIRROR_DB = ROOT / "Japanese.db"
-MIRROR_TEMP_DB = ROOT / "Japanese.db.tmp"
+JP_ROOT = ROOT.parent
+DB_DIR = JP_ROOT / "db"
+DB = DB_DIR / "Japanese.db"
+TEMP_DB = DB_DIR / "Japanese.db.tmp"
 MEANING_NUMBER = re.compile(r"(?<!\d)([1-9]\d*)[.．]")
 FORMATION_NUMBER = re.compile(r"（([1-9]\d*)）")
 ACCENT_DIGITS = {symbol: number for number, symbol in enumerate("⓪①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳")}
@@ -54,16 +53,16 @@ def get_id(connection, table, item, cache):
 
 
 def build():
-    if TEMP_DB.exists() or MIRROR_TEMP_DB.exists():
+    if TEMP_DB.exists():
         raise SystemExit("A temporary database already exists; check before rebuilding")
     connection = sqlite3.connect(TEMP_DB)
     connection.execute("PRAGMA foreign_keys = ON")
     cache = {}
     try:
-        connection.executescript((ROOT / "Japanese.sql").read_text(encoding="utf-8"))
+        connection.executescript((DB_DIR / "Japanese.sql").read_text(encoding="utf-8"))
         with connection:
             for level in range(1, 6):
-                path = ROOT / "vocabulary" / f"N{level}_vocabulary.csv"
+                path = JP_ROOT / "vocabulary" / f"N{level}_vocabulary.csv"
                 for row in rows(path):
                     if row["level"] != f"N{level}":
                         raise ValueError(f"Wrong level in {path}: {row['level']}")
@@ -86,7 +85,7 @@ def build():
                         )
 
             for level in range(1, 6):
-                path = ROOT / "grammar" / f"N{level}_grammar.csv"
+                path = JP_ROOT / "grammar" / f"N{level}_grammar.csv"
                 for row in rows(path):
                     if row["level"] != f"N{level}":
                         raise ValueError(f"Wrong level in {path}: {row['level']}")
@@ -131,13 +130,10 @@ def build():
             count = connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
             print(f"{table}: {count}")
         connection.close()
-        shutil.copyfile(TEMP_DB, MIRROR_TEMP_DB)
         os.replace(TEMP_DB, DB)
-        os.replace(MIRROR_TEMP_DB, MIRROR_DB)
     except Exception:
         connection.close()
         TEMP_DB.unlink(missing_ok=True)
-        MIRROR_TEMP_DB.unlink(missing_ok=True)
         raise
 
 
