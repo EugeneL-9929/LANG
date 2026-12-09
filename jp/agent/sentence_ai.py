@@ -37,7 +37,7 @@ def load_config(provider=None, path=KEY_FILE, model=None):
         key = raw_keys[0]
     if not key:
         raise ValueError(
-            f"Set {provider.upper()}_API_KEY in {path}; see APIKEY.example.txt"
+            f"Set {provider.upper()}_API_KEY in {path}; see APIKEY_example.txt"
         )
     return {
         "provider": provider,
@@ -79,7 +79,7 @@ class SentenceAI:
                 {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
             ],
             "response_format": {"type": "json_object"},
-            "max_tokens": 1200,
+            "max_tokens": 2000,
         }
         for _ in range(2):
             response = self.transport(self.config["url"], self.config["api_key"], body)
@@ -119,9 +119,19 @@ class SentenceAI:
             "不可因某項是預選目標就算作已使用。"
             "學生使用清單外的詞彙或文法時仍可判為正確，但不要為清單外項目編造 ID。"
             "只列出真正用到且語義吻合的項目 ID。"
+            "另外找出學生句中確實用到、語言上有效、但沒有對應候選 ID 的詞彙或文法釋義。"
+            "同一文法形式若有多個釋義，要先比較候選的釋義；已有吻合的 ID 就不要列入未分類。"
+            "詞彙寫原形和讀音，文法寫可辨認的 pattern 與接續；不能確定時用空陣列，"
+            "不要把錯字、普通助詞或你給出的期待譯法中的項目列入。"
+            "資料庫會再次排除已存在的項目。未知詞的 types、tones 和未知文法的 formations 可為空陣列；"
+            "tones 只能是 0 至 20 的整數。"
             "給出你自己期待的自然日文譯法，只在這次評改後顯示。"
             "回傳 JSON: {\"correct\":true,\"feedback_zh\":\"評語\","
-            "\"expected_japanese\":\"日文譯法\",\"used_word_ids\":[1],\"used_grammar_ids\":[2]}。",
+            "\"expected_japanese\":\"日文譯法\",\"used_word_ids\":[1],\"used_grammar_ids\":[2],"
+            "\"unclassified_words\":[{\"item\":\"詞語原形\",\"hiragana\":\"讀音\","
+            "\"chn\":\"中文意思\",\"types\":[],\"tones\":[]}],"
+            "\"unclassified_grammar\":[{\"pattern\":\"文法形式\",\"chn\":\"中文意思\","
+            "\"formations\":[]}]}。",
             {
                 "chinese_prompt": chinese,
                 "student_japanese": answer,
@@ -148,4 +158,7 @@ class SentenceAI:
                 if isinstance(item_id, int) and not isinstance(item_id, bool)
                 and item_id in allowed
             ))
+        for key in ("unclassified_words", "unclassified_grammar"):
+            if not isinstance(result.get(key), list):
+                raise ValueError(f"AI returned invalid {key}")
         return result

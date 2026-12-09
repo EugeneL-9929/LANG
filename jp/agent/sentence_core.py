@@ -82,8 +82,8 @@ def create_task(study, chinese, word_ids, grammar_ids):
             raise ValueError("Sentence target is no longer marked known")
     with study:
         sentence_id = study.execute(
-            "INSERT INTO MAKE_SENTENCE (ITEM, CORRECTNESS, TIME, CHN) "
-            "VALUES ('', NULL, NULL, ?)",
+            "INSERT INTO MAKE_SENTENCE (TARGET, ITEM, CORRECTNESS, TIME, CHN) "
+            "VALUES ('', '', NULL, NULL, ?)",
             (chinese.strip(),),
         ).lastrowid
         study.executemany(
@@ -130,8 +130,12 @@ def save_answer(study, sentence_id, answer, now=None):
             raise ValueError("Sentence task is missing or already complete")
 
 
-def finish_attempt(study, sentence_id, correct, used_word_ids=(), used_grammar_ids=(), now=None):
-    """Record the grade; credit only the IDs actually used in a correct answer."""
+def finish_attempt(study, sentence_id, correct, expected_japanese,
+                   used_word_ids=(), used_grammar_ids=(), now=None):
+    """Keep the student's answer and first expected answer; credit actual IDs."""
+    if not isinstance(expected_japanese, str) or not expected_japanese.strip():
+        raise ValueError("Expected Japanese answer cannot be empty")
+    expected_japanese = expected_japanese.strip()
     now = int(time.time()) if now is None else int(now)
     used_word_ids = list(dict.fromkeys(used_word_ids))
     used_grammar_ids = list(dict.fromkeys(used_grammar_ids))
@@ -152,23 +156,14 @@ def finish_attempt(study, sentence_id, correct, used_word_ids=(), used_grammar_i
                     if found != len(ids):
                         raise ValueError("AI returned an ID absent from Japanese.db")
         result = study.execute(
-            "UPDATE MAKE_SENTENCE SET CORRECTNESS = ?, TIME = ? "
+            "UPDATE MAKE_SENTENCE SET CORRECTNESS = ?, TIME = ?, "
+            "TARGET = CASE WHEN TARGET = '' THEN ? ELSE TARGET END "
             "WHERE ID = ? AND CORRECTNESS IS NULL AND ITEM <> ''",
-            (int(bool(correct)), now, sentence_id),
+            (int(bool(correct)), now, expected_japanese, sentence_id),
         )
         if result.rowcount != 1:
             raise ValueError("Sentence needs an ungraded Japanese answer")
         if correct:
-            study.execute("DELETE FROM SENTENCE_WORD WHERE SENTENCE_ID = ?", (sentence_id,))
-            study.execute("DELETE FROM SENTENCE_GRAMMAR WHERE SENTENCE_ID = ?", (sentence_id,))
-            study.executemany(
-                "INSERT INTO SENTENCE_WORD (SENTENCE_ID, WORD_ID) VALUES (?, ?)",
-                ((sentence_id, item_id) for item_id in used_word_ids),
-            )
-            study.executemany(
-                "INSERT INTO SENTENCE_GRAMMAR (SENTENCE_ID, GRAMMAR_ID) VALUES (?, ?)",
-                ((sentence_id, item_id) for item_id in used_grammar_ids),
-            )
             study.executemany(
                 "UPDATE STUDY_WORD SET ROUND = ROUND + 1, "
                 "KNOWN = CASE WHEN ROUND + 1 >= 3 THEN 1 ELSE KNOWN END "

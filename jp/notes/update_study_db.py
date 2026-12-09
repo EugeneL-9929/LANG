@@ -28,7 +28,10 @@ def copy_existing(old, new, table, columns):
     existing = {row[1] for row in old.execute(f"PRAGMA table_info({table})")}
     if not existing:
         return
-    select = ", ".join(column if column in existing else "NULL" for column in columns)
+    select = ", ".join(
+        column if column in existing else "''" if column == "TARGET" else "NULL"
+        for column in columns
+    )
     fields = ", ".join(columns)
     placeholders = ", ".join("?" for _ in columns)
     new.executemany(
@@ -97,7 +100,7 @@ def update():
             for table, columns in (
                 ("STUDY_WORD", ("ID", "WORD_ID", "ROUND", "KNOWN")),
                 ("STUDY_GRAMMAR", ("ID", "GRAMMAR_ID", "ROUND", "KNOWN")),
-                ("MAKE_SENTENCE", ("ID", "ITEM", "CORRECTNESS", "TIME", "CHN")),
+                ("MAKE_SENTENCE", ("ID", "TARGET", "ITEM", "CORRECTNESS", "TIME", "CHN")),
                 ("SENTENCE_WORD", ("SENTENCE_ID", "WORD_ID")),
                 ("SENTENCE_GRAMMAR", ("SENTENCE_ID", "GRAMMAR_ID")),
             ):

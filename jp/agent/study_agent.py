@@ -58,6 +58,29 @@ def open_databases(study_path=STUDY_DB, japanese_path=JAPANESE_DB):
                 "INSERT OR IGNORE INTO STUDY_GRAMMAR (GRAMMAR_ID) VALUES (?)",
                 ((item_id,) for item_id in grammar_ids),
             )
+            columns = {row[1] for row in study.execute("PRAGMA table_info(MAKE_SENTENCE)")}
+            if "TARGET" not in columns:
+                study.execute("ALTER TABLE MAKE_SENTENCE ADD COLUMN TARGET TEXT NOT NULL DEFAULT ''")
+            # Recover prompt links from the temporary target tables before
+            # removing them. Earlier completed rows without such links cannot
+            # have their original targets reconstructed.
+            existing = {row[0] for row in study.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )}
+            for target, link, column in (
+                ("SENTENCE_TARGET_WORD", "SENTENCE_WORD", "WORD_ID"),
+                ("SENTENCE_TARGET_GRAMMAR", "SENTENCE_GRAMMAR", "GRAMMAR_ID"),
+            ):
+                if target in existing:
+                    study.execute(
+                        f"DELETE FROM {link} WHERE SENTENCE_ID IN "
+                        f"(SELECT DISTINCT SENTENCE_ID FROM {target})"
+                    )
+                    study.execute(
+                        f"INSERT INTO {link} (SENTENCE_ID, {column}) "
+                        f"SELECT SENTENCE_ID, {column} FROM {target}"
+                    )
+                    study.execute(f"DROP TABLE {target}")
         return japanese, study
     except Exception:
         if study is not None:
