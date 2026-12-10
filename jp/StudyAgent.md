@@ -1,64 +1,118 @@
-# 日語學習 Agent
+# 日语学习 Agent 使用说明
 
-## 檔案與啟動方式
+这套程序有三种练习：背单词、学语法、用日语造句。下面先说明你会看到什么、程序会怎样记录，再解释数据库字段。
 
-在 `jp` 目錄執行 `./wordjp`、`./grammarjp`、`./sentencejp`。三個命令的 Python 實作在 `agent/`；資料庫和 SQL 檔在 `db/`；CSV 匯入與資料庫遷移工具在 `notes/`。
+## 从哪里开始
 
-| 檔案 | 用途 |
+在 `jp` 目录运行：
+
+~~~sh
+./wordjp -n5
+./grammarjp -n5
+./sentencejp
+./sentencejp --status
+~~~
+
+前两个命令分别学习 N5 单词和语法，也支持 N1–N5。`./sentencejp` 是看中文题目、用日语造句。`--status` 只查看进度和待完成的题目，不调用 AI。生成新造句题前，至少要有 2 个已掌握单词和 2 个已掌握语法，否则程序会提示先学习。
+
+## 先看懂几个词
+
+| 名称 | 意思 |
 | --- | --- |
-| `db/Japanese.db`、`db/Japanese.sql` | 詞彙、文法及其表結構；`WORD.ID` 和 `GRAMMAR.ID` 是項目 ID |
-| `db/Study.db`、`db/Study.sql` | 學習進度、例句、造句題目及關聯 |
-| `db/Unclassified.db`、`db/Unclassified.sql` | 造句中辨認到、但主庫沒有的詞彙和文法 |
-| `agent/study_agent.py` | 詞彙和文法學習、進度更新、資料庫初始化 |
-| `agent/sentence_agent.py`、`agent/sentence_core.py` | 造句互動流程和資料庫規則 |
-| `agent/sentence_ai.py` | OpenAI／DeepSeek 出題與評改 |
-| `agent/unclassified.py` | 核對主庫並保存未分類項目 |
+| `ID` | 主数据库中一个单词或语法的编号。 |
+| `ROUND` | 这个项目累计练习了多少次。达到 3 次时，会标记为已掌握。 |
+| `KNOWN=0` / `KNOWN=1` | 尚未掌握 / 已掌握。 |
+| `CHN` | 造句题显示给你的中文题目。 |
+| `TARGET` | 出题时生成的日语参考句。答题前隐藏；评改 AI 不会生成或改写它。 |
+| `ITEM` | 你最近一次输入的日语句子。答对后也保留你的原句。 |
+| `CORRECTNESS` | `NULL` 表示尚未评改，`0` 表示答错，`1` 表示答对。 |
+| `TIME` | 这道题最近一次完成评改的 Unix 时间戳。 |
 
-SQLite 不支援跨資料庫外鍵。`Study.db` 的 `WORD_REF`、`GRAMMAR_REF` 由程式與 `Japanese.db` 的 ID 核對，其他學習表再以本地外鍵連到這兩張參照表。
+## 背单词：`wordjp`
 
-## WORD：目前已實作
+- 运行 `./wordjp -n5` 后，程序随机显示一个 N5 且 `KNOWN=0` 的单词。同一次运行不会重复显示同一个 ID。
+- 你会看到单词 ID、词形、读音、中文意思、词性、声调，以及日中例句。
+- 每显示一次，该词的 `ROUND` 加 1；达到 3 次后，`KNOWN` 变成 `1`，不再参加普通学习抽选。
+- 想重新学习某个词，可以运行 `./wordjp -unknown 词语`。所有同名词的 `ROUND` 和 `KNOWN` 都会归零。
+- 在互动中输入 `wordjp.end`、`q` 或 `quit` 可以退出。
 
-- `./wordjp -n5` 可學習 N1–N5 的詞彙。每次隨機顯示該級別一筆 `KNOWN=0` 詞彙，包含 `WORD_ID`、詞語、讀音、中文釋義、詞性、聲調及日中例句；同一次執行不重複顯示同一筆。
-- 每次顯示後，`STUDY_WORD.ROUND += 1`；達到 3 次時設 `KNOWN=1`。已掌握的項目不再進入一般學習抽選。
-- `./wordjp -unknown 詞語` 把所有同名詞彙的 `ROUND`、`KNOWN` 歸零。互動時輸入 `wordjp.end`、`q` 或 `quit` 可退出。
+## 学语法：`grammarjp`
 
-## GRAMMAR：目前已實作
+- 运行 `./grammarjp -n5` 后，程序随机显示一个 N5 且 `KNOWN=0` 的语法。
+- 你会看到语法 ID、形式（pattern）、中文意思、接续方式（formation），以及日中例句。
+- 每显示一次，该语法的 `ROUND` 加 1；达到 3 次后，`KNOWN` 变成 `1`。
+- 想重新学习某个语法，可以运行 `./grammarjp -unknown 123`，其中 `123` 是语法 ID。这会把该语法的 `ROUND` 和 `KNOWN` 归零。
+- 在互动中输入 `grammarjp.end`、`q` 或 `quit` 可以退出。
 
-- `./grammarjp -n5` 可學習 N1–N5 的文法。每次隨機顯示該級別一筆 `KNOWN=0` 文法，包含 `GRAMMAR_ID`、pattern、中文釋義、對應 formation 及日中例句。
-- 每次顯示後，`STUDY_GRAMMAR.ROUND += 1`；達到 3 次時設 `KNOWN=1`。
-- `./grammarjp -unknown 123` 以 `GRAMMAR_ID` 歸零該文法的進度。互動時輸入 `grammarjp.end`、`q` 或 `quit` 可退出。
+## 造句：`sentencejp`
 
-## SENTENCE：目前已實作的邏輯鏈
+### 1. 程序怎样出题
 
-1. `./sentencejp` 優先接續 `CORRECTNESS=NULL` 的未評改題目，其次取答錯且距上次評改已滿 7 天的題目；沒有可接續題目時才生成新題。`./sentencejp --status` 顯示已掌握項目數和可接續題目，不呼叫 AI。
-2. 新題先從 `KNOWN=1` 的項目加權抽取候選池（最多 50 個詞彙、20 個文法），`ROUND` 較小者較容易進入候選池；兩類各不足 2 筆便提示先學習。AI 再從候選池各選 **2 個不同 ID**，要求四個考點都能自然服務於同一件事。這些 ID 是出題目標，不等於最終得分項目。
-3. AI 在出題時根據指定詞彙與文法，同時產生一條簡短的中文題目和使用**所有指定項目**的日文參考句。程式另請 AI 核對中日題意、實際使用的指定 ID、情境連貫及考點與情境的關聯；只接受單一情境的短句，不接受靠多段問答或「之後」硬接的場景。核對不通過時最多重寫 3 次，仍不合格便重新抽選考點，最多嘗試 5 組。中文存入 `MAKE_SENTENCE.CHN`，日文參考句立刻存入 `MAKE_SENTENCE.TARGET`，原指定 ID 存入 `SENTENCE_WORD`、`SENTENCE_GRAMMAR`。答題前畫面只顯示中文，不顯示 `TARGET` 或指定項目；新題的 `ITEM` 起初是空字串。
-4. 使用者輸入日文，立即存入 `MAKE_SENTENCE.ITEM`。輸入 `sentencejp.end` 可退出並保留尚未作答的題目；舊命令 `sentence.end` 仍可使用。評改 API 中斷時，下次會接續已有的答案。空白輸入會再次提示同一題。
-5. 評改 AI 只根據中文題意和你的日文輸入判斷自然度及語法正確性，**不產生、不改寫 `TARGET`**。即使沒有用到預選項目，只要句子自然、正確且符合題意，也判為正確。程式從主資料庫的候選詞彙和文法中辨認實際使用的 ID；候選項目可以是 `KNOWN=0` 或 `KNOWN=1`。AI 也回報它認為有效、但沒有對應候選 ID 的項目；程式再按主庫的詞形與讀音、文法 pattern 與中文釋義核對，把仍找不到的項目存入 `Unclassified.db`。答錯時也可收錄句中有效的項目。
-6. 答對時設 `CORRECTNESS=1` 並更新 `TIME`；`ITEM` 保留使用者這次答對的輸入，出題時保存的 `TARGET` 不變。只有實際使用且能對應主庫 ID 的項目 `ROUND += 1`；若更新後達 `ROUND >= 3`，`KNOWN=1`。實際使用的 ID 只用於本次計數與結果顯示，不寫入句子關聯表；未分類項目也不更新 `Study.db` 的次數。
-7. 答錯時設 `CORRECTNESS=0` 並更新 `TIME`；`ITEM` 保留使用者這次的不正確輸入，不增加詞彙或文法次數。該題至少 7 天後才可重答；再答錯便重新計時。重新作答時，`ITEM` 改存新輸入，`TARGET` 仍保持出題時的答案。若舊題的 `TARGET` 為空，程式會先依原中文題目與指定項目補產生，不使用舊的 `ITEM`。
-8. 每題評改後顯示結果、評語、期待的日文譯法、實際加次數的主庫 ID 或下次重練時間、收錄到未分類庫的項目，接著以 `wordjp`／`grammarjp` 的格式列出**該題原指定**的詞彙、文法、ID、釋義、接續及例句。之後立即選下一題；直到輸入 `sentencejp.end`、結束輸入或發生錯誤才返回終端。
+程序先找尚未评改的旧题；其次找答错且距离上次评改已满 7 天的旧题。都没有时才生成新题。
 
-`MAKE_SENTENCE.CORRECTNESS` 的 `NULL`、`0`、`1` 分別表示未完成評改、答錯、答對；`TIME` 是最近一次完成評改的 Unix 時間戳。主庫 ID 只能從傳入的候選清單回報，並在寫入前核對本地參照表。未分類項目按詞語原形與讀音、或文法 pattern 與中文釋義去重。候選搜尋、AI 評改、出題驗證及原形辨認仍可能漏判；主庫的存在檢查使用精確文字比對，中文釋義若只是措辭不同也可能需要人工整理。舊資料若曾在答對時覆蓋句子關聯表，只有當時另存於 `SENTENCE_TARGET_*` 的原指定 ID 能恢復。
+新题从 `KNOWN=1` 的项目中选考点。程序最多抽取 50 个单词、20 个语法作为候选；`ROUND` 较小的项目更容易被抽中。AI 再从候选中各选 **2 个不同 ID**，写出简短的中文题目，以及包含这 4 个项目的日语参考句。四个考点必须自然地服务于同一个情境。
 
-## AI 設定
+程序会再次请 AI 检查：中日题意是否一致、参考句是否真的用了指定项目、情境是否连贯。题目不能靠多段问答或硬接“之后”来凑考点。检查不通过时最多重写 3 次；仍不合格就重选考点，最多尝试 5 组。
 
-把 `../APIKEY_example.txt` 的欄位填入 `../APIKEY.txt`（路徑相對於 `jp`）。`APIKEY.txt` 已加入 `.gitignore`；程式在執行時讀取它，不把金鑰寫入資料庫。可用 `DEFAULT_PROVIDER`、`OPENAI_API_KEY`、`OPENAI_MODEL`、`DEEPSEEK_API_KEY`、`DEEPSEEK_MODEL` 設定供應商與模型。
+出题时，中文存入 `CHN`，日语参考句存入 `TARGET`，指定 ID 存入 `SENTENCE_WORD` 和 `SENTENCE_GRAMMAR`。**答题前只显示中文**，不显示参考句和指定项目。新题的 `ITEM` 起初为空。
 
-```sh
+### 2. 你怎样作答
+
+输入日语句子后，程序立即把它存入 `ITEM`。输入空白会再次提示同一题；输入 `sentencejp.end` 可以退出，并保留尚未作答的题目。旧命令 `sentence.end` 也能用。如果评改 API 中断，下次运行会接着处理已保存的答案。
+
+### 3. 怎样判断答对
+
+**AI 只根据中文题意和你的日语输入，判断句子是否自然、语法是否正确、意思是否符合题目。**它不会生成或改写 `TARGET`。
+
+预先选出的 2 个单词、2 个语法是**出题目标**，不是必须使用的答案。即使你用了别的表达，只要句子自然、正确、切题，也算答对。
+
+程序会从主数据库的候选项目中识别你实际用了哪些 ID。候选项目可以是 `KNOWN=0`，也可以是 `KNOWN=1`。AI 只能回报本次传给它的候选 ID，程序写入前还会核对本地参照表。AI 还会报告它认为有效、但没有对应候选 ID 的词汇和语法；程序随后按词形与读音、语法 pattern 与中文释义查主库。仍找不到的项目才存入 `Unclassified.db`。**整句答错时，其中有效的项目也可以收录到这个库。**未分类词汇按原形和读音去重，语法按 pattern 和中文释义去重；它们不会增加 `Study.db` 中的练习次数。
+
+例如，题目预选了词 A，你用词 B 写出了正确、自然的句子：这题仍算答对。如果词 B 在本次候选项目中、且 AI 识别出它的主库 ID，程序给词 B 加次数，不给没用到的词 A 加次数。词 B 不在候选项目中时，不会凭空给它加次数；程序仍会检查是否需要把它存入未分类库。
+
+### 4. 评改后会发生什么
+
+| 结果 | 程序记录什么 | 什么时候能再练 |
+| --- | --- | --- |
+| 答对 | `CORRECTNESS=1`，更新 `TIME`；只有实际使用且匹配到主库 ID 的项目 `ROUND` 加 1。达到 3 次的项目变为 `KNOWN=1`。 | 这题已完成。 |
+| 答错 | `CORRECTNESS=0`，更新 `TIME`；单词和语法的 `ROUND` 都不增加。 | 至少 7 天后可以重答；再次答错就重新计算 7 天。 |
+
+两种情况下，`ITEM` 都保留你这次输入的句子，`TARGET` 都保留出题时生成的参考句。重答旧题时，新的输入会替换旧的 `ITEM`。如果旧题的 `TARGET` 为空，程序会根据原中文题目和原指定项目补上参考句，不使用旧 `ITEM`。
+
+评改后，程序显示结果、评语、期待的日语译法、实际加次数的主库 ID 或下次重练时间，以及新增的未分类项目。然后，它会按 `wordjp`／`grammarjp` 的格式展示**这道题原来指定的**单词、语法、ID、释义、接续方式和例句，并继续下一题。输入 `sentencejp.end`、结束输入或遇到错误时才返回终端。
+
+原指定 ID 始终保存在 `SENTENCE_WORD`、`SENTENCE_GRAMMAR`。你实际使用的 ID 只用于这次计数和结果显示，不会覆盖原指定 ID，也不会另写入句子关联表。
+
+## 数据放在哪里
+
+| 文件 | 保存什么 |
+| --- | --- |
+| `db/Japanese.db`、`db/Japanese.sql` | 单词、语法和主库表结构；`WORD.ID`、`GRAMMAR.ID` 是主库 ID。 |
+| `db/Study.db`、`db/Study.sql` | 学习进度、例句、造句题目及关联。 |
+| `db/Unclassified.db`、`db/Unclassified.sql` | 句中有效、但主库查不到的词汇和语法；这里的 ID 与主库 ID 分开。 |
+
+`Study.db` 的 `WORD_REF`、`GRAMMAR_REF` 要由程序与 `Japanese.db` 的 ID 核对，因为 SQLite 不支持跨数据库外键。其他学习表再用本地外键连接这两张参照表。
+
+程序文件也在 `jp` 目录：`agent/study_agent.py` 负责单词、语法和进度；`agent/sentence_agent.py`、`agent/sentence_core.py` 负责造句流程；`agent/sentence_ai.py` 负责 AI 出题与评改；`agent/unclassified.py` 负责检查主库和保存未分类项目。`notes/` 放 CSV 导入及数据库迁移工具。
+
+## 设置 AI
+
+按照 `../APIKEY_example.txt` 填写 `../APIKEY.txt`，这里的路径相对于 `jp` 目录。程序运行时读取密钥，不把密钥写入数据库；`APIKEY.txt` 已加入 `.gitignore`。可设置 `DEFAULT_PROVIDER`、`OPENAI_API_KEY`、`OPENAI_MODEL`、`DEEPSEEK_API_KEY`、`DEEPSEEK_MODEL`。
+
+~~~sh
 ./sentencejp --provider openai
 ./sentencejp --provider deepseek
 ./sentencejp --provider deepseek --model deepseek-chat
 ./sentencejp --status
-```
+~~~
 
-省略 `--provider` 時使用 `DEFAULT_PROVIDER`，未設定則選 DeepSeek。新題選考點、生成和核對至少各呼叫一次 API，評改再呼叫一次；不合格時會增加出題呼叫。中文題目、日文作答及相關候選項目會送往所選供應商。日文 `TARGET` 只由出題流程產生，評改流程不會取得你的輸入來修改它。
+不指定 `--provider` 时，使用 `DEFAULT_PROVIDER`；如果也没设置，默认选 DeepSeek。新题的选考点、生成和检查至少各调用一次 API，评改再调用一次；题目不合格会增加调用次数。中文题目、日语作答和相关候选项目会发给所选供应商。`TARGET` 只在出题流程生成，评改流程不会用你的输入改写它。
 
-## 手動查詢與批量設定進度
+## 手动把 N5 进度设为已掌握
 
-從 `jp` 目錄開啟 `sqlite3 db/Study.db`。`LEVEL` 在 `Japanese.db` 的 `WORD`、`GRAMMAR` 表，不在 `Study.db` 的 `STUDY_WORD`、`STUDY_GRAMMAR` 表。要把 N5 的詞彙和文法設為已掌握，可在 SQLite 中輸入：
+在 `jp` 目录运行 `sqlite3 db/Study.db`，再输入下面的 SQL。`LEVEL` 在主库 `Japanese.db` 的 `WORD`、`GRAMMAR` 表中，不在 `Study.db` 的进度表中。
 
-```sql
+~~~sql
 ATTACH DATABASE 'db/Japanese.db' AS japanese;
 
 UPDATE STUDY_WORD
@@ -68,25 +122,12 @@ WHERE WORD_ID IN (SELECT ID FROM japanese.WORD WHERE LEVEL = 5);
 UPDATE STUDY_GRAMMAR
 SET ROUND = 3, KNOWN = 1
 WHERE GRAMMAR_ID IN (SELECT ID FROM japanese.GRAMMAR WHERE LEVEL = 5);
-```
+~~~
 
-這是手動修改進度的命令，不會改表結構。使用 `.quit` 退出 SQLite。
+这只修改学习进度，不改表结构。输入 `.quit` 退出 SQLite。
 
-## 本次新增的功能
+## 已知限制与旧数据
 
-- 評改後展示該題原指定的詞彙和文法；`SENTENCE_WORD`、`SENTENCE_GRAMMAR` 始終保存原指定 ID。實際使用的主庫 ID 只在本次答對時計數並顯示，不另存句子關聯。
-- `MAKE_SENTENCE.TARGET` 保存出題時根據指定項目生成的隱藏日文答案；`ITEM` 保存使用者最新一次輸入，答對也不改成 AI 的答案。
-- 依 `Unclassified.sql` 建立 `Unclassified.db`，收錄主庫以外且 AI 能辨認的有效詞彙與文法，避免重複寫入。此庫的 ID 與 `Japanese.db` 的 ID 是不同命名空間。
-- 一次啟動可連續完成多題；輸入 `sentencejp.end` 停止並保留當前未作答題目。
-- 原有 13 道題已依「同一情境、短句、指定考點」重新選題，舊作答的 `ITEM`、`CORRECTNESS`、`TIME` 已按你的選擇重置。重寫前的完整資料保存在 `db/Study.db.before_coherent_target_rebuild.bak`；詞彙與文法的 `ROUND`、`KNOWN` 保持原值。
+候选搜索、AI 评改、出题检查和词语原形识别都可能漏判。程序检查项目是否已在主库时使用精确文字比对；如果中文释义只是措辞不同，也可能需要人工整理。
 
-## 與最初方案相比
-
-| 原方案 | 目前已實作或新增要求 |
-| --- | --- |
-| 只增加預選項目的次數 | 答對時只增加實際使用的主庫 ID，包括原本 `KNOWN=0` 的項目 |
-| 只有指定詞彙、文法才算答對 | 符合中文題意且自然正確的其他譯法也算答對 |
-| 題目可能展示日文參考句 | 答題前只展示中文；評改後才展示期待譯法 |
-| 只說更新時間 | 答對、答錯均更新 `MAKE_SENTENCE.TIME` |
-| 單題完成即退出 | 評改後繼續下一題，直到 `sentencejp.end` |
-| 未處理主庫外項目 | 有效且主庫精確比對不到的項目寫入 `Unclassified.db` |
+旧数据如果曾在答对时覆盖句子关联表，只有当时另存于 `SENTENCE_TARGET_*` 的原指定 ID 能恢复。此前的 13 道题已按“单一情境、短句、指定考点”重选；旧作答的 `ITEM`、`CORRECTNESS`、`TIME` 已重置，重写前的完整数据保存在 `db/Study.db.before_coherent_target_rebuild.bak`。单词和语法的 `ROUND`、`KNOWN` 保持原值。
