@@ -7,15 +7,17 @@ import sqlite3
 import sys
 from datetime import datetime
 
-from .sentence_ai import SentenceAI, load_config
+from .sentence_ai import SentenceAI, TargetGenerationError, load_config
 from .sentence_core import (
     RETRY_SECONDS,
-    choose_targets,
+    candidate_pool,
     create_task,
     finish_attempt,
     known_counts,
     next_task,
+    replace_unanswered_task,
     save_answer,
+    set_target_if_empty,
     task_targets,
 )
 from .study_agent import grammar_details, open_databases, word_details
@@ -105,6 +107,28 @@ def show_targets(japanese, study, word_ids, grammar_ids):
         print(grammar_details(grammar_id, japanese, study))
 
 
+def generate_checked_pair(ai, japanese, study, original_ids=None, attempts=5):
+    """Try a new selection when the current items only make a forced sentence."""
+    for attempt in range(attempts):
+        if attempt == 0 and original_ids is not None:
+            word_ids, grammar_ids = original_ids
+            scenario = None
+        else:
+            pool_words, pool_grammar = candidate_pool(study)
+            word_pool, grammar_pool = target_context(japanese, pool_words, pool_grammar)
+            try:
+                word_ids, grammar_ids, scenario = ai.select_targets(word_pool, grammar_pool)
+            except TargetGenerationError:
+                continue
+        words, grammar = target_context(japanese, word_ids, grammar_ids)
+        try:
+            chinese, target = ai.generate_task(words, grammar, scenario=scenario)
+        except TargetGenerationError:
+            continue
+        return chinese, target, word_ids, grammar_ids
+    raise TargetGenerationError("Cannot form a coherent sentence with the selected items")
+
+
 def run(provider=None, model=None, status=False):
     japanese, study = open_databases()
     unclassified = None
@@ -131,14 +155,28 @@ def run(provider=None, model=None, status=False):
                 if word_count < 2 or grammar_count < 2:
                     print("先學會至少 2 個詞彙和 2 個文法，才能開始造句練習。")
                     return 0
-                word_ids, grammar_ids = choose_targets(study)
-                words, grammar = target_context(japanese, word_ids, grammar_ids)
-                chinese = ai.generate_chinese(words, grammar)
-                task_id = create_task(study, chinese, word_ids, grammar_ids)
+                chinese, target, word_ids, grammar_ids = generate_checked_pair(
+                    ai, japanese, study
+                )
+                task_id = create_task(study, chinese, target, word_ids, grammar_ids)
 
-            chinese, answer, correctness = study.execute(
-                "SELECT CHN, ITEM, CORRECTNESS FROM MAKE_SENTENCE WHERE ID = ?", (task_id,)
+            chinese, answer, correctness, target = study.execute(
+                "SELECT CHN, ITEM, CORRECTNESS, TARGET FROM MAKE_SENTENCE WHERE ID = ?", (task_id,)
             ).fetchone()
+            target_word_ids, target_grammar_ids = task_targets(study, task_id)
+            words, grammar = target_context(japanese, target_word_ids, target_grammar_ids)
+            if not target:
+                if answer:
+                    _, target = ai.generate_task(words, grammar, chinese=chinese)
+                    set_target_if_empty(study, task_id, target)
+                else:
+                    chinese, target, target_word_ids, target_grammar_ids = generate_checked_pair(
+                        ai, japanese, study, original_ids=(target_word_ids, target_grammar_ids)
+                    )
+                    replace_unanswered_task(
+                        study, task_id, chinese, target, target_word_ids, target_grammar_ids
+                    )
+                    words, grammar = target_context(japanese, target_word_ids, target_grammar_ids)
             print(f"中文題目：{chinese}")
             if correctness is None and answer:
                 print("接續上次未完成的評改。")
@@ -156,8 +194,6 @@ def run(provider=None, model=None, status=False):
                     print("未輸入句子；題目已保留。")
                 save_answer(study, task_id, answer)
 
-            target_word_ids, target_grammar_ids = task_targets(study, task_id)
-            words, grammar = target_context(japanese, target_word_ids, target_grammar_ids)
             candidates_word = word_candidates(japanese, answer, set(target_word_ids))
             candidates_grammar = grammar_candidates(japanese, answer, set(target_grammar_ids))
             grade = ai.grade(
@@ -169,15 +205,12 @@ def run(provider=None, model=None, status=False):
                 grade["unclassified_grammar"],
             )
             finish_attempt(
-                study, task_id, grade["correct"], grade["expected_japanese"], grade["used_word_ids"],
+                study, task_id, grade["correct"], grade["used_word_ids"],
                 grade["used_grammar_ids"],
             )
             print("評改：" + ("正確" if grade["correct"] else "需要重練"))
             print("說明：" + grade["feedback_zh"])
-            stored_target = study.execute(
-                "SELECT TARGET FROM MAKE_SENTENCE WHERE ID = ?", (task_id,)
-            ).fetchone()[0]
-            print("期待的日文譯法：" + stored_target)
+            print("期待的日文譯法：" + target)
             if grade["correct"]:
                 print("加次數的 WORD_ID：" + (", ".join(map(str, grade["used_word_ids"])) or "無"))
                 print("加次數的 GRAMMAR_ID：" + (", ".join(map(str, grade["used_grammar_ids"])) or "無"))

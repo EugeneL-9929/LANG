@@ -45,6 +45,20 @@ def choose_targets(study, rng=None):
     )
 
 
+def candidate_pool(study, word_count=50, grammar_count=20, rng=None):
+    """Offer weighted known items so the AI can pick a coherent combination."""
+    word_rows = study.execute(
+        "SELECT WORD_ID, ROUND FROM STUDY_WORD WHERE KNOWN = 1"
+    ).fetchall()
+    grammar_rows = study.execute(
+        "SELECT GRAMMAR_ID, ROUND FROM STUDY_GRAMMAR WHERE KNOWN = 1"
+    ).fetchall()
+    return (
+        weighted_ids(word_rows, min(word_count, len(word_rows)), rng),
+        weighted_ids(grammar_rows, min(grammar_count, len(grammar_rows)), rng),
+    )
+
+
 def next_task(study, now=None):
     """Resume an unfinished task, then retry a failed task after seven days."""
     now = int(time.time()) if now is None else int(now)
@@ -63,9 +77,11 @@ def next_task(study, now=None):
     return row[0] if row else None
 
 
-def create_task(study, chinese, word_ids, grammar_ids):
+def create_task(study, chinese, target, word_ids, grammar_ids):
     if not chinese.strip():
         raise ValueError("Chinese sentence cannot be empty")
+    if not isinstance(target, str) or not target.strip():
+        raise ValueError("Japanese target cannot be empty")
     if (len(set(word_ids)) < WORDS_PER_SENTENCE or len(set(grammar_ids)) < GRAMMAR_PER_SENTENCE
             or len(word_ids) != len(set(word_ids)) or len(grammar_ids) != len(set(grammar_ids))):
         raise ValueError("A task needs at least 2 distinct words and 2 distinct grammar items")
@@ -83,8 +99,8 @@ def create_task(study, chinese, word_ids, grammar_ids):
     with study:
         sentence_id = study.execute(
             "INSERT INTO MAKE_SENTENCE (TARGET, ITEM, CORRECTNESS, TIME, CHN) "
-            "VALUES ('', '', NULL, NULL, ?)",
-            (chinese.strip(),),
+            "VALUES (?, '', NULL, NULL, ?)",
+            (target.strip(), chinese.strip()),
         ).lastrowid
         study.executemany(
             "INSERT INTO SENTENCE_WORD (SENTENCE_ID, WORD_ID) VALUES (?, ?)",
@@ -95,6 +111,43 @@ def create_task(study, chinese, word_ids, grammar_ids):
             ((sentence_id, item_id) for item_id in grammar_ids),
         )
     return sentence_id
+
+
+def set_target_if_empty(study, sentence_id, target):
+    """Fill a legacy target once without changing a student answer or grade."""
+    if not isinstance(target, str) or not target.strip():
+        raise ValueError("Japanese target cannot be empty")
+    with study:
+        result = study.execute(
+            "UPDATE MAKE_SENTENCE SET TARGET = ? WHERE ID = ? AND TARGET = ''",
+            (target.strip(), sentence_id),
+        )
+        if result.rowcount != 1:
+            raise ValueError("Sentence target is already set or task is missing")
+
+
+def replace_unanswered_task(study, sentence_id, chinese, target, word_ids, grammar_ids):
+    """Replace an old unanswered prompt after validating a coherent new pair."""
+    if not chinese.strip() or not target.strip():
+        raise ValueError("Sentence prompt and target cannot be empty")
+    with study:
+        result = study.execute(
+            "UPDATE MAKE_SENTENCE SET CHN = ?, TARGET = ? "
+            "WHERE ID = ? AND CORRECTNESS IS NULL AND ITEM = '' AND TARGET = ''",
+            (chinese.strip(), target.strip(), sentence_id),
+        )
+        if result.rowcount != 1:
+            raise ValueError("Only an unanswered task can receive a new prompt")
+        study.execute("DELETE FROM SENTENCE_WORD WHERE SENTENCE_ID = ?", (sentence_id,))
+        study.execute("DELETE FROM SENTENCE_GRAMMAR WHERE SENTENCE_ID = ?", (sentence_id,))
+        study.executemany(
+            "INSERT INTO SENTENCE_WORD (SENTENCE_ID, WORD_ID) VALUES (?, ?)",
+            ((sentence_id, item_id) for item_id in word_ids),
+        )
+        study.executemany(
+            "INSERT INTO SENTENCE_GRAMMAR (SENTENCE_ID, GRAMMAR_ID) VALUES (?, ?)",
+            ((sentence_id, item_id) for item_id in grammar_ids),
+        )
 
 
 def task_targets(study, sentence_id):
@@ -130,12 +183,9 @@ def save_answer(study, sentence_id, answer, now=None):
             raise ValueError("Sentence task is missing or already complete")
 
 
-def finish_attempt(study, sentence_id, correct, expected_japanese,
-                   used_word_ids=(), used_grammar_ids=(), now=None):
-    """Keep the student's answer and first expected answer; credit actual IDs."""
-    if not isinstance(expected_japanese, str) or not expected_japanese.strip():
-        raise ValueError("Expected Japanese answer cannot be empty")
-    expected_japanese = expected_japanese.strip()
+def finish_attempt(study, sentence_id, correct, used_word_ids=(),
+                   used_grammar_ids=(), now=None):
+    """Grade the student answer without changing the pre-generated target."""
     now = int(time.time()) if now is None else int(now)
     used_word_ids = list(dict.fromkeys(used_word_ids))
     used_grammar_ids = list(dict.fromkeys(used_grammar_ids))
@@ -156,10 +206,9 @@ def finish_attempt(study, sentence_id, correct, expected_japanese,
                     if found != len(ids):
                         raise ValueError("AI returned an ID absent from Japanese.db")
         result = study.execute(
-            "UPDATE MAKE_SENTENCE SET CORRECTNESS = ?, TIME = ?, "
-            "TARGET = CASE WHEN TARGET = '' THEN ? ELSE TARGET END "
-            "WHERE ID = ? AND CORRECTNESS IS NULL AND ITEM <> ''",
-            (int(bool(correct)), now, expected_japanese, sentence_id),
+            "UPDATE MAKE_SENTENCE SET CORRECTNESS = ?, TIME = ? "
+            "WHERE ID = ? AND CORRECTNESS IS NULL AND ITEM <> '' AND TARGET <> ''",
+            (int(bool(correct)), now, sentence_id),
         )
         if result.rowcount != 1:
             raise ValueError("Sentence needs an ungraded Japanese answer")
